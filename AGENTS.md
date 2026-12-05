@@ -17,4 +17,7 @@
   through this driver.
 - Run offline tests before any live test:
   `/usr/bin/python3 -m unittest discover -s tests -t .`
+- SSH and transfers use `vms_ssh.py` with the `SSH_ASKPASS` helper. Never pass
+  the password on a command line or enable `sftp -b` expecting a prompt: it
+  forces `BatchMode`.
 - Do not claim live validation unless it ran against the target.
