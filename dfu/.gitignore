@@ -1,0 +1,12 @@
+# Upstream DFU kits and extracted distributions
+DFU.zip
+inner/
+dfu60/
+dfu27a/
+
+# Test and spike output logs
+smoke*.txt
+cleanup.txt
+getlogin.txt
+mkver.txt
+spikes/*.txt
