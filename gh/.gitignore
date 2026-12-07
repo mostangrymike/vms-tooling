@@ -1,0 +1,7 @@
+# Test and spike output logs
+smoke*.txt
+fragcheck.txt
+spikes/*.txt
+
+# Never commit API tokens
+gh_token.txt
