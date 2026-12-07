@@ -1,0 +1,12 @@
+# Build trees, upstream archives and built images are not source.
+build/
+inner/
+bin/
+*.zip
+*.tgz
+
+# Local build/test logs and scratch binaries
+vcinput.txt
+vcurses_dump.txt
+vcurses_test
+buildtest*.txt

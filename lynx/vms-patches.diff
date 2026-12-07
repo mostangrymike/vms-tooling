@@ -1,0 +1,288 @@
+--- a/WWW/Library/Implementation/HTTCP.c
++++ b/WWW/Library/Implementation/HTTCP.c
+@@ -2530,7 +2530,12 @@
+ 	    break;
+ 	}
+ #else /* UNIX */
+-	result = NETREAD(fildes, (char *) buf, nbyte);
++	/*
++	 * Read raw data from the socket.  On VMS/UCX with DECC, NETREAD
++	 * expands to HTDoRead(), so calling NETREAD here would recurse into
++	 * this function and overflow the stack; use SOCKET_READ (raw read).
++	 */
++	result = SOCKET_READ(fildes, (char *) buf, nbyte);
+ #endif /* !UNIX */
+ #endif /* UCX && VAXC */
+     }
+--- a/WWW/Library/Implementation/www_tcp.h
++++ b/WWW/Library/Implementation/www_tcp.h
+@@ -545,8 +545,8 @@
+ #include <types.h>
+ #include <errno.h>
+ #include <time.h>
+-#include <socket.h>
+ #include <in.h>
++#include <socket.h>
+ #include <inet.h>
+ #if defined(TCPWARE) && !defined(__DECC)
+ #include "tcpware_include:netdb.h"
+--- a/WWW/Library/vms/descrip.mms
++++ b/WWW/Library/vms/descrip.mms
+@@ -80,7 +80,7 @@
+ INCLUDES = /Include=([-.Implementation],[---.src],[---])
+ 
+ ! defines valid for all compilations
+-EXTRADEFINES = ACCESS_AUTH, VC="""$(VC)"""
++EXTRADEFINES = ACCESS_AUTH, USE_SSL, USE_OPENSSL_INCL, USE_X509_SUPPORT, VC="""$(VC)"""
+ 
+ .ifdef WIN_TCP
+ NETWORK_DEF = WIN_TCP
+@@ -110,7 +110,7 @@
+ 
+ ! DECC flags for all compilations
+ .ifdef DEC_C
+-MY_CFLAGS = /decc/Prefix=All /NoMember /Warning=(disable=implicitfunc) $(INCLUDES)
++MY_CFLAGS = /Prefix=All /NoMember /Warning=(disable=implicitfunc) $(INCLUDES)
+ .else
+ MY_CFLAGS = $(INCLUDES)
+ .endif
+--- a/descrip.mms
++++ b/descrip.mms
+@@ -104,12 +104,12 @@
+ 
+ library :
+ 	Set Default [.www.library.implementation]
+-	$(MMS) $(MMSQUALIFIERS) /Description = [-.VMS]DESCRIP.MMS $(RECURS_DEFS) Library
++	$(MMS) $(MMSQUALIFIERS) /Description = [-.VMS]DESCRIP.MMS $(RECURS_DEFS)
+ 	Set Default [---]
+ 
+ exe :
+ 	Set Default [.src]
+-	$(MMS) $(MMSQUALIFIERS) $(RECURS_DEFS) Lynx
++	$(MMS) $(MMSQUALIFIERS) $(RECURS_DEFS)
+ 	Copy /NoLog /NoConfirm lynx.exe [-];
+ 	Set Default [-]
+ 
+--- a/lynx.cfg
++++ b/lynx.cfg
+@@ -2408,7 +2408,11 @@
+ #	BZIP2		For bzip2
+ #	BROTLI		For brotli
+ #	ALL		All of the above.
+-#PREFERRED_ENCODING:all
++#
++# On VMS there is no gzip in the base system, but the VSI freeware GZIP
++# 1.5b x86 image is installed at SYS$COMMON:[LYNX]GZIP.EXE and invoked
++# through MCR so it works in both interactive and NETWORK-mode sessions.
++PREFERRED_ENCODING:GZIP
+ 
+ .h2 PREFERRED_CONTENT_TYPE
+ # When doing a GET, lynx expects the server to provide a Content-Type, i.e.,
+@@ -3495,6 +3499,9 @@
+ .h2 GZIP_PATH
+ # This is the path used for DIRED mode and web connections to compress a file
+ # to ".gz", e.g., the Unix command "gzip".
++#
++# VMS: use MCR so the freeware image works without a DCL symbol.
++GZIP_PATH:MCR SYS$COMMON:[LYNX]GZIP.EXE
+ 
+ .h2 INFLATE_PATH
+ # This is the path used for web connections to compress a file using "inflate"
+--- a/src/GridText.c
++++ b/src/GridText.c
+@@ -10272,7 +10272,7 @@
+     f->select_list = 0;
+     f->number = HTFormNumber;
+     f->disabled = HTFormDisabled || I->disabled;
+-    f->readonly = I->readonly;
++    f->readonly_ = I->readonly_;
+     f->no_cache = NO;
+ 
+     HTFormFields++;
+@@ -12896,7 +12896,7 @@
+     f->maxlength = anchor->input_field->maxlength;
+     f->no_cache = anchor->input_field->no_cache;
+     f->disabled = anchor->input_field->disabled;
+-    f->readonly = anchor->input_field->readonly;
++    f->readonly_ = anchor->input_field->readonly_;
+     f->value_cs = current_char_set;	/* use current setting - kw */
+ 
+     /*  Init all the fields in the new HTLine (but see the #if).   */
+@@ -13810,7 +13810,7 @@
+     f->maxlength = anchor_ptr->input_field->maxlength;
+     f->no_cache = anchor_ptr->input_field->no_cache;
+     f->disabled = anchor_ptr->input_field->disabled;
+-    f->readonly = anchor_ptr->input_field->readonly;
++    f->readonly_ = anchor_ptr->input_field->readonly_;
+     f->value_cs = (file_cs >= 0) ? file_cs : current_char_set;
+ 
+     /*  Init all the fields in the new HTLine (but see the #if).   */
+--- a/src/HTForms.h
++++ b/src/HTForms.h
+@@ -35,7 +35,7 @@
+ 	int checked;
+ 	const char *iclass;
+ 	int disabled;
+-	int readonly;
++	int readonly_;
+ 	const char *error;
+ 	const char *height;
+ 	const char *id;
+@@ -92,13 +92,13 @@
+ 	char *orig_submit_value;	/* original submit value */
+ 	int size_l;		/* The length of the option list */
+ 	int disabled;		/* If YES, can't change values */
+-	int readonly;		/* If YES, can't change values */
++	int readonly_;		/* If YES, can't change values */
+ 	int name_cs;
+ 	int value_cs;
+ 	char *accept_cs;
+     } FormInfo;
+ 
+-#define FormIsReadonly(form) ((form) && ((form)->disabled || (form)->readonly))
++#define FormIsReadonly(form) ((form) && ((form)->disabled || (form)->readonly_))
+ 
+ /*
+  * As structure for info associated with a form.  There is some redundancy
+--- a/src/HTML.c
++++ b/src/HTML.c
+@@ -4319,7 +4319,7 @@
+ 	    }
+ 
+ 	    if (present && present[HTML_BUTTON_READONLY])
+-		I.readonly = YES;
++		I.readonly_ = YES;
+ 
+ 	    if (present && present[HTML_BUTTON_DISABLED])
+ 		I.disabled = YES;
+@@ -4679,7 +4679,7 @@
+ 		I.value = ImageSrc;
+ 	    }
+ 	    if (present && present[HTML_INPUT_READONLY])
+-		I.readonly = YES;
++		I.readonly_ = YES;
+ 	    if (present && present[HTML_INPUT_CHECKED])
+ 		I.checked = YES;
+ 	    if (present && present[HTML_INPUT_SIZE] &&
+@@ -4928,7 +4928,7 @@
+ 	LimitValue(me->textarea_rows, MAX_TEXTAREA_ROWS);
+ 
+ 	/*
+-	 * Lynx treats disabled and readonly textarea's the same -
++	 * Lynx treats disabled and readonly_ textarea's the same -
+ 	 * unmodifiable in either case.
+ 	 */
+ 	me->textarea_readonly = NO;
+@@ -6695,7 +6695,7 @@
+ 	    I.accept_cs = me->textarea_accept_cs;
+ 	    me->textarea_accept_cs = NULL;
+ 	    I.disabled = me->textarea_disabled;
+-	    I.readonly = me->textarea_readonly;
++	    I.readonly_ = me->textarea_readonly;
+ 	    I.id = me->textarea_id;
+ 
+ 	    /*
+--- a/src/chrtrans/build-chrtrans.com
++++ b/src/chrtrans/build-chrtrans.com
+@@ -31,6 +31,7 @@
+ $  v1 = f$verify(v0)
+ $ IF f$getsyi("ARCH_NAME") .eqs. "Alpha" .or. -
+      f$getsyi("ARCH_NAME") .eqs. "IA64" .or. -
++     f$getsyi("ARCH_NAME") .eqs. "x86_64" .or. -
+      f$trnlnm("VAXCMSG") .eqs. "DECC$MSG" .or. -
+      f$trnlnm("DECC$CC_DEFAULT") .eqs. "/DECC" .or. -
+      f$trnlnm("DECC$CC_DEFAULT") .eqs. "/VAXC"
+@@ -38,7 +39,7 @@
+ $  CHRcompiler := "DECC"
+ $  v1 = f$verify(1)
+ $! DECC:
+-$  cc := cc/decc/prefix=all /nomember 'CHRcc_opts'-
++$  cc := cc/decc/prefix=all /nomember /define=(UCX) 'CHRcc_opts'-
+ 	   /INCLUDE=([],[-],[--],[--.WWW.Library.Implementation]) 
+ $  v1 = f$verify(v0)
+ $ ELSE
+@@ -68,7 +69,8 @@
+ $!
+ $!	Link the Lynx [.SRC.CHRTRANS]makeuctb module.
+ $!
+-$ IF f$getsyi("ARCH_NAME") .eqs. "IA64"
++$ IF f$getsyi("ARCH_NAME") .eqs. "IA64" .OR. -
++     f$getsyi("ARCH_NAME") .eqs. "x86_64"
+ $ THEN
+ $    optslibs=""
+ $ ELSE
+--- a/src/descrip.mms
++++ b/src/descrip.mms
+@@ -80,7 +80,7 @@
+ 
+ .ifdef DEC_C
+ COMPILER = DECC
+-MODEL_DEF = _DECC_V4_SOURCE
++MODEL_DEF = LYNX_X86_64=1
+ .else
+ MODEL_DEF =
+ .ifdef GNU_C
+@@ -132,21 +132,16 @@
+ .endif !  CMU_TCP
+ .endif !  WIN_TCP
+ 
+-COMPILER_DEF = $(MODEL_DEF),$(NETWORK_DEF),$(SCREEN_DEF)
++COMPILER_DEF = $(MODEL_DEF),$(NETWORK_DEF),$(SCREEN_DEF),USE_SSL,USE_OPENSSL_INCL
+ 
+ .ifdef DEC_C
+-MY_CFLAGS = /decc/Prefix=All/NoMember/Define=(ACCESS_AUTH,$(COMPILER_DEF))
++MY_CFLAGS = /Prefix=All/NoMember/Define=(ACCESS_AUTH,$(COMPILER_DEF))
+ .else
+ MY_CFLAGS = /Define = (ACCESS_AUTH, $(COMPILER_DEF))
+ .endif
+ 
+-.if "$(MMS_ARCHNAME)" .eq "IA64"
+-TOPT = 
+-COPT = 
+-.else
+ TOPT = ,sys$disk:[]$(NETWORK_OPT).opt/opt
+-COPT = ,sys$disk:[]$(COMPILER).opt/opt
+-.endif
++COPT =
+ 
+ WWWLIB = [-.WWW.Library.Implementation]WWWLib.olb
+ CFLAGS = $(MY_CFLAGS) $(CFLAGS)/Include=([], [-], [.chrtrans], [-.WWW.Library.Implementation]$(SCREEN_INC))
+@@ -158,7 +153,7 @@
+ HDRS = [.chrtrans]iso01_uni.h
+ 
+ lynx.exe :   $(HDRS) $(OBJS) $(WWWLIB)
+-	$(LINK) /Executable = Lynx.exe $(OBJS), $(WWWLIB)/lib $(SCREEN_LIB) $(TOPT) $(COPT)
++	$(LINK) /Executable = Lynx.exe $(OBJS), $(WWWLIB)/lib $(SCREEN_LIB) $(TOPT),sys$disk:[]sslshr.opt/opt $(COPT)
+ 
+ $(HDRS) :
+ 	set default [.chrtrans]
+--- a/src/sslshr.opt
++++ b/src/sslshr.opt
+@@ -0,0 +1,2 @@
++SYS$SHARE:SSL3$LIBSSL_SHR32/SHARE
++SYS$SHARE:SSL3$LIBCRYPTO_SHR32/SHARE
+--- a/src/structdump.h
++++ b/src/structdump.h
+@@ -107,7 +107,7 @@
+             "orig_submit_value=|%s|\n"   \
+             "           size_l=%d\n"     \
+             "         disabled=%d\n"     \
+-            "         readonly=%d\n"     \
++            "         readonly_=%d\n"     \
+             "          name_cs=%d\n"     \
+             "         value_cs=%d\n"     \
+             "        accept_cs=|%s|\n"   \
+@@ -127,7 +127,7 @@
+             (F)->no_cache, \
+             NonNull((F)->cp_submit_value), \
+             NonNull((F)->orig_submit_value), \
+-            (F)->size_l, (F)->disabled, (F)->readonly, (F)->name_cs, (F)->value_cs, \
++            (F)->size_l, (F)->disabled, (F)->readonly_, (F)->name_cs, (F)->value_cs, \
+             NonNull((F)->accept_cs))); \
+ } else { \
+ CTRACE((tfp, "\n" \
+--- a/src/ucxshr.opt
++++ b/src/ucxshr.opt
+@@ -1 +1 @@
+-sys$share:ucx$ipc_shr/share
++SYS$LIBRARY:TCPIP$IPC_SHR.EXE/SHAREABLE
